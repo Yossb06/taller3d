@@ -12,10 +12,25 @@ const Core3D = (() => {
     evelyn: { name: 'Evelyn', label: 'Evelyn · PinkMatter', brand: 'pink' },
   };
   const BRANDS = {
-    yossd: { name: 'Yossd', color: '#4F46B8', printer: 'Creality SPARKX i8' },
-    pink: { name: 'PinkMatter', color: '#B4477E', printer: 'Flashforge Creator 5' },
-    soltech: { name: 'Soltech', color: '#246B80', printer: 'Flashforge Creator 5 Pro' },
+    yossd: { name: 'Yossd', color: '#4F46B8', printers: ['Creality SPARKX i8', 'Bambu Lab X2D'] },
+    pink: { name: 'PinkMatter', color: '#B4477E', printers: ['Flashforge Creator 5'] },
+    soltech: { name: 'Soltech', color: '#246B80', printers: ['Flashforge Creator 5 Pro'] },
   };
+  // Valores de arranque; fuentes y fecha en ESTADO.md. watts: promedio al imprimir PLA. machine: desgaste por hora = precio de lista ÷ 3,000 h.
+  const PRINTERS = {
+    'Creality SPARKX i8': { watts: 130, machine: 3 },
+    'Bambu Lab X2D': { watts: 200, machine: 6.5 },
+    'Flashforge Creator 5': { watts: 135, machine: 5 },
+    'Flashforge Creator 5 Pro': { watts: 150, machine: 6 },
+  };
+  // percent: comisión sobre el precio. fixed: cuota en pesos por pieza vendida.
+  const CHANNELS = [
+    { name: 'En persona', percent: 0, fixed: 0 }, { name: 'Facebook', percent: 0, fixed: 0 },
+    { name: 'Shopify', percent: 3.5, fixed: 3 }, { name: 'Mercado Libre', percent: 15, fixed: 63 },
+  ];
+  // Mercado Libre cobra el envío de cada venta según el precio [precio menor a, costo]; desde $299 aplica la cuota fija del canal.
+  // shortcut: tabla de vendedor sin reputación y paquete de hasta 0.3 kg, dic 2026; hacerla editable cuando cambie la reputación o la tabla.
+  const ML_UNDER_299 = [[99, 26], [149, 33], [199, 38], [299, 42]];
   const KINDS = {
     sale: { label: 'Venta', plural: 'Ventas', verb: 'Vendí', icon: '💰', ask: '¿Qué vendiste?', eg: 'Llavero de corazón' },
     purchase: { label: 'Compra', plural: 'Compras', verb: 'Compré', icon: '🛒', ask: '¿Qué compraste?', eg: 'Filamento rosa 1 kg' },
@@ -26,6 +41,8 @@ const Core3D = (() => {
   const uid = () => [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
   const int = v => { const n = Number(v); return Number.isFinite(n) ? Math.trunc(n) : NaN; };
   const num = (v, fallback) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fallback);
+  // Tiempo de impresión en minutos; las horas admiten decimales ("1.5" o "1,5" son 90 min).
+  const minutesOf = (hours, minutes) => Math.round((Number(String(hours ?? '').replace(',', '.')) || 0) * 60) + (int(minutes || 0) || 0);
   const plain = s => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   // "$1,200.50" -> "1200.50"; la coma decimal ("350,50") la entiende Ops.moneyMinor.
   const cleanAmount = s => String(s ?? '').replace(/[$\s]/g, '').replace(/,(?=\d{3}(?:\D|$))/g, '');
@@ -33,34 +50,40 @@ const Core3D = (() => {
   /* ---------- Costos por marca ---------- */
   // Valores de arranque para que la calculadora sirva desde el primer día; cada marca los cambia en Ajustes.
   const defaultConfig = brand => ({
-    updatedAt: '', machine: 5, power: 0.15, electricity: 3, laborRate: 0, risk: 10, pack: 0, margin: 50,
-    printer: BRANDS[brand].printer, materials: [{ name: 'PLA+ genérico', cost: 300 }],
+    updatedAt: '', electricity: 3.5, laborRate: 0, risk: 10, pack: 0, margin: 50,
+    printers: BRANDS[brand].printers.map(name => ({ name, ...PRINTERS[name] })), channels: CHANNELS.map(c => ({ ...c })),
+    materials: [{ name: 'PLA+ genérico', cost: 300 }],
   });
   // Lo que llega del almacenamiento, de un respaldo o del servidor se normaliza antes de usarse.
   function cleanConfig(brand, raw) {
     const d = defaultConfig(brand), c = raw && typeof raw === 'object' ? raw : {};
-    const materials = (Array.isArray(c.materials) ? c.materials : [])
-      .filter(m => m && typeof m.name === 'string' && m.name.trim() && num(m.cost, 0) > 0)
-      .slice(0, 60).map(m => ({ name: m.name.trim().slice(0, 100), cost: m.cost }));
+    const named = v => (Array.isArray(v) ? v : []).filter(x => x && typeof x.name === 'string' && x.name.trim());
+    const materials = named(c.materials).filter(m => num(m.cost, 0) > 0).slice(0, 60).map(m => ({ name: m.name.trim().slice(0, 100), cost: m.cost }));
+    const printers = named(c.printers).slice(0, 12).map(p => ({ name: p.name.trim().slice(0, 100), watts: Math.min(num(p.watts, 0), 5000), machine: num(p.machine, 0) }));
+    const channels = named(c.channels).slice(0, 8).map(x => ({ name: x.name.trim().slice(0, 40), percent: Math.min(num(x.percent, 0), 90), fixed: num(x.fixed, 0) }));
     return {
       updatedAt: typeof c.updatedAt === 'string' ? c.updatedAt : '',
-      machine: num(c.machine, d.machine), power: num(c.power, d.power), electricity: num(c.electricity, d.electricity),
+      electricity: num(c.electricity, d.electricity),
       laborRate: num(c.laborRate, d.laborRate), risk: Math.min(num(c.risk, d.risk), 99), pack: num(c.pack, d.pack),
       margin: Math.min(num(c.margin, d.margin), 95),
-      printer: typeof c.printer === 'string' && c.printer.trim() ? c.printer.trim().slice(0, 100) : d.printer,
+      printers: printers.length ? printers : d.printers, channels: channels.length ? channels : d.channels,
       materials: materials.length ? materials : d.materials,
     };
   }
-  // Precio sugerido con el motor probado del sistema anterior (calculator.js).
-  function price(f, cfg) {
+  // Precio sugerido con el motor probado del sistema anterior (calculator.js), para una impresora y un canal de venta.
+  function price(f, cfg, channel = { percent: 0, fixed: 0 }) {
     const cost = name => (cfg.materials.find(m => m.name === name) || cfg.materials[0]).cost;
-    const total = int(f.hours || 0) * 60 + int(f.minutes || 0);
-    return quote({
-      quantity: int(f.quantity), hours: Math.floor(total / 60), minutes: total % 60,
+    const printer = cfg.printers.find(p => p.name === f.printer) || cfg.printers[0];
+    const total = minutesOf(f.hours, f.minutes), quantity = int(f.quantity);
+    const run = fixed => quote({
+      quantity, hours: Math.floor(total / 60), minutes: total % 60,
       rows: (f.rows || []).filter(r => r.grams > 0).map(r => ({ name: r.name, grams: r.grams, cost: cost(r.name) })),
       laborMinutes: f.laborMinutes || 0, shipping: f.shipping || 0, other: f.other || 0,
       margin: f.margin, round: f.round, manual: null,
-    }, cfg, { percent: f.feePercent || 0, fixed: f.feeFixed || 0 });
+    }, { ...cfg, machine: printer.machine, power: printer.watts / 1000 },
+    { percent: channel.percent, fixed: fixed * (quantity > 0 ? quantity : 1) }); // el motor reparte la cuota entre las piezas; aquí es por pieza
+    if (plain(channel.name || '').includes('mercado libre')) for (const [under, fee] of ML_UNDER_299) { const q = run(fee); if (q.ok && q.price < under) return q; }
+    return run(channel.fixed);
   }
 
   /* ---------- Registros (mismo formato que valida el servidor) ---------- */
@@ -74,7 +97,7 @@ const Core3D = (() => {
     };
     if (kind === 'production') {
       Object.assign(r, {
-        units: int(f.units || 0), failed: int(f.failed || 0), printMinutes: int(f.hours || 0) * 60 + int(f.minutes || 0),
+        units: int(f.units || 0), failed: int(f.failed || 0), printMinutes: minutesOf(f.hours, f.minutes),
         laborMinutes: int(f.laborMinutes || 0), printer: String(f.printer || '').trim(),
       });
       const materials = (f.materials || []).filter(m => m.name && m.grams > 0).map(m => ({ name: String(m.name).trim(), grams: Math.round(m.grams * 100) / 100 }));
@@ -169,6 +192,7 @@ const Core3D = (() => {
   /* ---------- Estado guardado en el equipo ---------- */
   const newState = () => ({
     me: { role: '', brand: 'yossd' }, records: [], pending: [], photos: [], errors: {},
+    after: {}, // { id del registro corregido: id de la anulación de la que depende }
     config: Object.fromEntries(Object.keys(BRANDS).map(b => [b, defaultConfig(b)])), link: null, months: {}, lastSync: '',
   });
   function loadState(raw) {
@@ -177,8 +201,10 @@ const Core3D = (() => {
     if (!d || typeof d !== 'object') return s;
     if (d.me && ROLES[d.me.role]) s.me.role = d.me.role;
     if (d.me && BRANDS[d.me.brand]) s.me.brand = d.me.brand;
+    if (d.me && typeof d.me.big === 'boolean') s.me.big = d.me.big;
     if (Array.isArray(d.records)) s.records = d.records.filter(r => r && typeof r.id === 'string');
     for (const k of ['pending', 'photos']) if (Array.isArray(d[k])) s[k] = d[k].filter(x => typeof x === 'string');
+    for (const k of ['after', 'errors']) if (d[k] && typeof d[k] === 'object') for (const [id, v] of Object.entries(d[k])) if (typeof v === 'string') s[k][id] = v;
     for (const b of Object.keys(BRANDS)) s.config[b] = cleanConfig(b, d.config && d.config[b]);
     s.link = (d.link && parseLink(d.link.url + '#acceso=' + d.link.token)) || null;
     if (d.months && typeof d.months === 'object') s.months = d.months;
@@ -186,6 +212,8 @@ const Core3D = (() => {
     return s;
   }
   const who = state => ({ name: (ROLES[state.me.role] || ROLES.owner).name, brand: state.me.brand });
+  // Letras grandes y fondo blanco: viene activado para Papá José; cada equipo lo cambia en Ajustes.
+  const big = state => state.me.big ?? state.me.role === 'jose';
   // Solo se acepta el servidor de Google: el acceso privado nunca se envía a otro sitio.
   function parseLink(text) {
     const m = /^(https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec)#acceso=([a-f0-9]{64})$/.exec(String(text).trim());
@@ -198,10 +226,15 @@ const Core3D = (() => {
     if (!data || data.format !== 'SM3D-backup' || !Array.isArray(data.records)) throw Error('Ese archivo no es un respaldo de la app.');
     for (const r of data.records) { const e = Ops.validate(r, true); if (e.length) throw Error('El respaldo trae un registro inválido: ' + e[0]); }
     const known = new Set(state.records.map(r => r.id));
-    state.records = Ops.merge(state.records, data.records); // rechaza un mismo ID con datos distintos
-    const added = data.records.filter(r => !known.has(r.id)).map(r => r.id);
-    state.pending.push(...added);
-    return added.length;
+    // Lo que ya está aquí se queda como está (pudo ganar el enlace de su foto al subir); solo entra lo que falta.
+    const fresh = data.records.filter(r => !known.has(r.id));
+    state.records = Ops.merge(state.records, fresh); // rechaza un mismo ID con datos distintos dentro del respaldo
+    state.pending.push(...fresh.map(r => r.id));
+    for (const b of Object.keys(BRANDS)) { // costos y filamentos: gana el guardado más reciente
+      const c = cleanConfig(b, data.config && data.config[b]);
+      if (c.updatedAt > state.config[b].updatedAt) state.config[b] = c;
+    }
+    return fresh.length;
   }
 
   /* ---------- Sincronización ---------- */
@@ -225,8 +258,17 @@ const Core3D = (() => {
   // shortcut: cada sincronización trae todos los registros; pasar a "solo lo nuevo" si se superan ~5,000.
   async function sync(state, api, photos) {
     state.errors = {};
-    const byId = new Map(state.records.map(r => [r.id, r]));
-    let queue = state.pending.map(id => byId.get(id)).filter(Boolean);
+    const byId = new Map(state.records.map(r => [r.id, r])), skip = new Set(), dropped = new Set();
+    state.pending = state.pending.filter(id => byId.has(id)); // un pendiente sin registro nunca podría subir
+    let queue = state.pending.map(id => byId.get(id));
+    const refuse = (r, message) => {
+      // Una anulación arrastra al registro corregido que dependía de ella: sin ella duplicaría la venta.
+      const group = r.kind === 'void' ? [r.id, ...Object.keys(state.after).filter(k => state.after[k] === r.id)] : [r.id];
+      // Anulación que Google ya no acepta (otra persona anuló antes, o el original no está allá): se descarta.
+      // Cualquier otro rechazo se queda pendiente y se reintenta. Los mensajes vienen de 93_Google/Servidor.gs.
+      const gone = r.kind === 'void' && /anula/i.test(message);
+      for (const id of group) { skip.add(id); if (gone) dropped.add(id); else state.errors[id] = message; }
+    };
     for (const r of [...queue]) { // la foto sube antes que su registro: en el servidor un registro ya no cambia
       if (!state.photos.includes(r.id)) continue;
       try { const data = await photos.get(r.id); if (data) r.receiptUrl = (await api({ action: 'photo', name: r.id, data })).url; }
@@ -241,17 +283,21 @@ const Core3D = (() => {
       for (const id of ids) if (state.photos.includes(id)) { await photos.del(id); state.photos = state.photos.filter(x => x !== id); }
     };
     while (queue.length) {
-      const batch = queue.splice(0, 20);
+      const batch = queue.splice(0, 20).filter(r => !skip.has(r.id));
+      if (!batch.length) continue;
       try { await send(batch); }
       catch (e) {
         if (!e.server) throw e;
         // El servidor rechaza el lote completo: se reintenta uno por uno para que un registro malo no detenga a los demás.
-        for (const r of batch) try { await send([r]); } catch (e2) { if (!e2.server) throw e2; state.errors[r.id] = e2.message; }
+        for (const r of batch) if (!skip.has(r.id)) try { await send([r]); } catch (e2) { if (!e2.server) throw e2; refuse(r, e2.message); }
       }
     }
+    state.pending = state.pending.filter(id => !dropped.has(id)); state.records = state.records.filter(r => !dropped.has(r.id));
     applyServer(state, last || await api({ action: 'sync', records: [], config }));
+    for (const id of Object.keys(state.after)) if (!state.pending.includes(id)) delete state.after[id];
+    return { dropped: dropped.size };
   }
 
-  return { ROLES, BRANDS, KINDS, uid, plain, cleanAmount, defaultConfig, cleanConfig, price, build, voidOf, parseQuick, monthOf, summary, newState, loadState, who, parseLink, backup, restore, applyServer, sync };
+  return { ROLES, BRANDS, KINDS, uid, plain, cleanAmount, minutesOf, defaultConfig, cleanConfig, price, build, voidOf, parseQuick, monthOf, summary, newState, loadState, who, big, parseLink, backup, restore, applyServer, sync };
 })();
 if (typeof module !== 'undefined') module.exports = Core3D;

@@ -26,10 +26,16 @@
     try { localStorage.setItem(KEY, JSON.stringify(state)); return true; }
     catch { toast('No se pudo guardar en este equipo. Descarga un respaldo en Ajustes.', true); return false; }
   }
-  function add(r) {
-    state.records.push(r); state.pending.push(r.id);
+  function add(...rs) { // todos o ninguno: una corrección (anulación + registro nuevo) nunca queda a medias
+    state.records.push(...rs); state.pending.push(...rs.map(r => r.id));
     if (save()) return true;
-    state.records.pop(); state.pending.pop(); return false;
+    state.records.length -= rs.length; state.pending.length -= rs.length; return false;
+  }
+  // Lo guardado manda: la app instalada y una pestaña del navegador pueden estar abiertas a la vez en el mismo teléfono.
+  // shortcut: si las dos sincronizan en el mismo instante gana la última en guardar; pasar a IndexedDB con transacciones si llega a pasar.
+  function reload() {
+    if (ui.syncing) return;
+    try { const raw = localStorage.getItem(KEY); if (raw) Object.assign(state, C.loadState(raw)); } catch { /* almacenamiento bloqueado */ }
   }
   // Fotos pendientes de subir: van en IndexedDB porque no caben en localStorage.
   const photos = (() => {
@@ -45,7 +51,7 @@
   }
   function download(name, text, type) {
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000); // el iPhone tarda en abrir su hoja de guardar
   }
   let toastTimer;
   function toast(text, bad) {
@@ -63,13 +69,18 @@
     if (!data.ok) throw Object.assign(Error(data.error || 'El servidor rechazó la solicitud.'), { server: true });
     return data;
   }
-  async function sync() {
+  async function sync(again) {
+    reload();
     if (!state.link || ui.syncing) return;
     if (!navigator.onLine) { ui.syncError = 'Sin internet: se subirá después.'; renderTop(); return; }
     ui.syncing = true; ui.syncError = ''; renderTop();
-    try { await C.sync(state, api, photos); }
+    let res;
+    try { res = await C.sync(state, api, photos); }
     catch (e) { ui.syncError = e.server || e.show ? e.message : 'Sin internet: se subirá después.'; }
     ui.syncing = false; save(); refresh();
+    if (res && res.dropped) toast('Ese registro ya lo había borrado o cobrado otra persona.');
+    // Lo anotado mientras subía lo anterior sale en una segunda vuelta (solo una, para no ciclar si Google falla).
+    if (again !== false && !ui.syncError && state.pending.some(id => !state.errors[id])) sync(false);
   }
   // Tras sincronizar en segundo plano no se toca un formulario que se está llenando.
   function refresh() {
@@ -82,6 +93,8 @@
   /* ---------- Pantallas ---------- */
   function render() {
     document.documentElement.style.setProperty('--brand', C.BRANDS[state.me.brand].color);
+    document.documentElement.classList.toggle('grande', C.big(state));
+    $('meta[name="theme-color"]').content = C.big(state) ? '#FFFFFF' : '#0F151B'; // barra del teléfono del color del fondo
     renderTop();
     const tabs = $('#tabs'), main = $('#main');
     tabs.hidden = !state.me.role;
@@ -126,7 +139,8 @@
   }
   const todayList = () => Ops.active(state.records).filter(r => C.KINDS[r.kind] && r.brand === state.me.brand && r.date === Ops.today()).reverse().map(item).join('')
     || '<li class="empty">Todavía no hay nada anotado hoy.</li>';
-  const viewHome = () => `<form class="quick" data-form="quick">
+  // navigator.standalone solo existe en iPhone y iPad: false = abierta en Safari, que borra lo guardado de sitios que no se usan.
+  const viewHome = () => `${navigator.standalone === false ? '<p class="error">Para no perder lo anotado: toca Compartir y luego «Agregar a inicio», y usa la app desde ese ícono.</p>' : ''}<form class="quick" data-form="quick">
       <input name="q" aria-label="Escribe lo que pasó" placeholder="Escribe: vendí 350 un llavero" autocomplete="off" enterkeyhint="go">
       <button aria-label="Anotar">➜</button></form>
     <p class="hint" id="quick-hint">Escríbelo o díctalo. También: «compré filamento rosa en 298» · «imprimí 4 llaveros 2h 45g»</p>
@@ -153,7 +167,7 @@
       ${kind === 'sale' ? '' : photo('Foto del ticket')}`;
     const more = kind === 'sale' ? `<label>¿Por dónde vendiste?<select name="channel">${['', 'En persona', 'WhatsApp', 'Instagram', 'Facebook', 'Mercado Libre', 'Shopify', 'Amazon', 'Otro'].map(c => `<option value="${c}">${c || 'Sin especificar'}</option>`).join('')}</select></label>${photo('Foto')}`
       : kind === 'production' ? `<label>Trabajo manual (minutos)<input name="laborMinutes" inputmode="numeric" placeholder="0"></label>
-        <label>Impresora<input name="printer" maxlength="100" value="${esc(cfg().printer)}"></label>${photo('Foto de la pieza')}` : '';
+        <label>Impresora<input name="printer" maxlength="100" value="${v('printer') || esc(cfg().printers[0].name)}"></label>${photo('Foto de la pieza')}` : '';
     return `<form class="card" data-form="entry" novalidate>
       <button type="button" class="back" data-back>← Volver</button>
       <h1><span aria-hidden="true">${k.icon}</span> ${k.verb} · ${brandName()}</h1>
@@ -166,15 +180,16 @@
 
   function viewCalc() {
     const c = ui.calc || { rows: [{}], quantity: 1, margin: cfg().margin, round: 1 }, v = k => esc(c[k] || '');
-    return `<form class="card" data-form="calc"><h1>¿En cuánto lo vendo?</h1>
-      <p class="hint">Copia los gramos y el tiempo que marca tu laminador para toda la placa.</p>${matBlock(c.rows)}
+    const printers = cfg().printers;
+    return `<form class="card" data-form="calc"><h1>Calculadora de filamento</h1>
+      <p class="hint">Copia los gramos y el tiempo que marca tu laminador para toda la placa y te dice en cuánto vender cada pieza.</p>${matBlock(c.rows)}
+      ${printers.length > 1 ? `<label>Impresora<select name="printer">${printers.map(p => `<option${p.name === c.printer ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>` : ''}
       <div class="three"><label>Horas<input name="hours" inputmode="numeric" placeholder="0" value="${v('hours')}"></label><label>Minutos<input name="minutes" inputmode="numeric" placeholder="0" value="${v('minutes')}"></label>
         <label>Piezas<input name="quantity" inputmode="numeric" value="${esc(c.quantity || 1)}"></label></div>
       <label>Ganancia que quieres (% del precio)<input name="margin" inputmode="decimal" value="${esc(c.margin ?? cfg().margin)}"></label>
-      <details><summary>Envío, comisiones y trabajo manual</summary>
+      <details><summary>Envío, trabajo manual y redondeo</summary>
         <label>Trabajo manual (minutos)<input name="laborMinutes" inputmode="numeric" placeholder="0" value="${v('laborMinutes')}"><small>Tu hora de trabajo vale ${pesos(cfg().laborRate)} (se cambia en Ajustes).</small></label>
         <div class="two"><label>Envío que pagas ($)<input name="shipping" inputmode="decimal" placeholder="0" value="${v('shipping')}"></label><label>Otros gastos ($)<input name="other" inputmode="decimal" placeholder="0" value="${v('other')}"></label></div>
-        <div class="two"><label>Comisión del canal (%)<input name="feePercent" inputmode="decimal" placeholder="0" value="${v('feePercent')}"></label><label>Cuota fija ($)<input name="feeFixed" inputmode="decimal" placeholder="0" value="${v('feeFixed')}"></label></div>
         <label>Redondear el precio a<select name="round">${[[1, '$1'], [5, '$5'], [10, '$10'], [0, 'Centavos (sin redondear)']].map(([n, t]) => `<option value="${n}"${n === c.round ? ' selected' : ''}>${t}</option>`).join('')}</select></label></details>
       <div id="calc-out" class="result" aria-live="polite"></div>
       <div class="actions"><button type="button" class="primary" data-calcsave>Anotar esta impresión</button><button type="button" class="ghost" data-tab="ajustes">Mis costos</button></div></form>`;
@@ -182,19 +197,22 @@
   function updateCalc() {
     const form = $('[data-form="calc"]'); if (!form) return;
     const fd = new FormData(form), n = k => dec(fd.get(k)) || 0, grams = fd.getAll('grams'), out = $('#calc-out');
-    const c = ui.calc = { rows: fd.getAll('mat').map((name, i) => ({ name, grams: dec(grams[i]) || 0 })), hours: n('hours'), minutes: n('minutes'), quantity: n('quantity'),
-      margin: n('margin'), laborMinutes: n('laborMinutes'), shipping: n('shipping'), other: n('other'), feePercent: n('feePercent'), feeFixed: n('feeFixed'), round: n('round') };
-    const q = C.price(c, cfg()), wasOpen = $('details', out)?.open;
+    const c = ui.calc = { rows: fd.getAll('mat').map((name, i) => ({ name, grams: dec(grams[i]) || 0 })), printer: fd.get('printer') || '', hours: n('hours'), minutes: n('minutes'), quantity: n('quantity'),
+      margin: n('margin'), laborMinutes: n('laborMinutes'), shipping: n('shipping'), other: n('other'), round: n('round') };
+    const q = C.price(c, cfg()), wasOpen = $('details', out)?.open; // sin comisión: es lo que cuesta hacerla
     if (!q.ok) { out.innerHTML = `<p class="hint">${esc(q.errors[0])}</p>`; return; }
     const p = q.parts, line = (label, value) => (value ? `<div class="kv"><span>${label}</span><b>${pesos(value)}</b></div>` : '');
-    out.innerHTML = `<small>Precio sugerido por pieza</small><strong>${pesos(q.price)}</strong>
+    const channel = ch => {
+      const x = C.price(c, cfg(), ch), fee = x.ok && [ch.percent && ch.percent + ' %', x.parts.fixed && pesos(x.parts.fixed / c.quantity)].filter(Boolean).join(' + '); // cuota real por pieza (Mercado Libre la cambia según el precio)
+      return `<div class="ch"><span>${esc(ch.name)}<small>${x.ok ? `Ganas ${pesos(x.contribution)}${fee ? ' · te cobran ' + fee : ''} · no bajes de ${pesos(Math.ceil(x.breakEven))}${c.quantity > 1 ? ` · las ${c.quantity}: ${pesos(x.total)}` : ''}` : esc(x.errors[0])}</small></span>${x.ok ? `<strong>${pesos(x.price)}</strong>` : ''}</div>`;
+    };
+    out.innerHTML = `<small>Precio por pieza según dónde vendas</small>${cfg().channels.map(channel).join('')}
       <div class="kv"><span>Te cuesta hacerla</span><b>${pesos(q.unitCost)}</b></div>
-      <div class="kv"><span>Ganas por pieza</span><b>${pesos(q.contribution)} · ${Math.round(q.actualMargin)} %</b></div>
-      ${c.quantity > 1 ? `<div class="kv"><span>Total por las ${c.quantity} piezas</span><b>${pesos(q.total)}</b></div>` : ''}
       <details${wasOpen ? ' open' : ''}><summary>¿De dónde sale el costo?</summary>
         ${line(`Filamento (${Math.round(q.grams * 100) / 100} g)`, p.material)}${line('Desgaste de la impresora', p.machine)}${line('Luz', p.electricity)}${line('Trabajo manual', p.labor)}
-        ${line('Reserva por fallas', p.reserve)}${line('Empaque', p.packaging)}${line('Envío', p.shipping)}${line('Otros gastos', p.other)}${line('Cuota fija del canal', p.fixed)}
-        <div class="kv"><span>Costo de toda la impresión</span><b>${pesos(q.totalCost)}</b></div></details>`;
+        ${line('Reserva por fallas', p.reserve)}${line('Empaque', p.packaging)}${line('Envío', p.shipping)}${line('Otros gastos', p.other)}
+        <div class="kv"><span>Costo de toda la impresión</span><b>${pesos(q.totalCost)}</b></div></details>
+      <p class="hint">Impresoras, luz y comisiones se cambian en «Mis costos».</p>`;
   }
 
   const allChip = () => (isOwner() ? `<div class="chips"><button type="button" class="chip" data-all="1" aria-pressed="${ui.all}">Las tres marcas</button><button type="button" class="chip" data-all="0" aria-pressed="${!ui.all}">Solo ${brandName()}</button></div>` : '');
@@ -213,10 +231,10 @@
     const s = C.summary(state.records, state.months, ui.month, scope());
     const stat = (label, value, cls = '') => `<div class="stat ${cls}"><small>${label}</small><b>${value}</b></div>`;
     const usd = Object.entries({ sales: 'ventas', purchases: 'compras', expenses: 'gastos' }).filter(([k]) => s.usd[k]).map(([k, t]) => `${t} ${money(s.usd[k], 'USD')}`).join(' · ');
-    const perBrand = scope() ? '' : `<h2>Por marca</h2><table><thead><tr><th>Marca</th><th>Ventas</th><th>Salidas</th><th>Balance</th></tr></thead><tbody>${Object.entries(C.BRANDS).map(([id, b]) => {
+    const perBrand = scope() ? '' : `<h2>Por marca</h2><div class="scroll"><table><thead><tr><th>Marca</th><th>Ventas</th><th>Salidas</th><th>Balance</th></tr></thead><tbody>${Object.entries(C.BRANDS).map(([id, b]) => {
       const x = C.summary(state.records, state.months, ui.month, id);
       return `<tr><td>${b.name}</td><td>${money(x.sales)}</td><td>${money(x.purchases + x.expenses)}</td><td>${money(x.balance)}</td></tr>`;
-    }).join('')}</tbody></table>`;
+    }).join('')}</tbody></table></div>`;
     return `${allChip()}<div class="monthbar"><button type="button" data-month="-1" aria-label="Mes anterior">‹</button><b>${monthLabel(ui.month)}</b><button type="button" data-month="1" aria-label="Mes siguiente">›</button></div>
       <div class="stats">${stat('Ventas', money(s.sales))}${stat('Compras', money(s.purchases))}${stat('Gastos', money(s.expenses))}${stat('Balance', money(s.balance), s.balance < 0 ? 'neg' : 'pos')}</div>
       <p class="hint">Balance = ventas − compras − gastos del mes.${s.unpaidSales ? ` De las ventas, ${money(s.unpaidSales)} siguen por cobrar.` : ''}${usd ? ` Aparte, en dólares: ${usd}.` : ''}</p>
@@ -234,14 +252,19 @@
         <form data-form="link"><label>Tu enlace privado<input name="link" placeholder="https://script.google.com/…/exec#acceso=…" autocomplete="off" autocapitalize="off"></label>
         <p class="error" role="alert"></p><button class="primary">Conectar</button></form>
         <label style="margin-top:14px">¿Quién usa este equipo?<select id="role">${Object.entries(C.ROLES).map(([id, r]) => `<option value="${id}"${id === state.me.role ? ' selected' : ''}>${r.label}</option>`).join('')}</select></label>`;
+    const failed = state.records.filter(r => state.errors[r.id] && C.KINDS[r.kind]); // de cualquier marca: si no, nadie los vería
     return `<section class="card"><h1>Conexión</h1>${link}</section>
+      ${failed.length ? `<section class="card"><h1>No se pudieron subir</h1><p class="hint">Google no aceptó estos registros. Toca uno para ver por qué; bórralo y anótalo de nuevo.</p><ul class="list">${failed.map(item).join('')}</ul></section>` : ''}
+      <section class="card"><h1>Pantalla</h1><label class="check"><input type="checkbox" id="big"${C.big(state) ? ' checked' : ''}>Letras grandes y fondo blanco</label></section>
       <form class="card cost" data-form="costs"><h1>Costos de ${brandName()}</h1>
         <p class="hint">Con esto calcula la calculadora. Son valores de arranque: pon los tuyos.</p>
-        <div class="two">${field('machine', 'Desgaste ($ por hora)', c.machine, 'Precio de la impresora ÷ 3,000 h')}${field('watts', 'Consumo (watts)', Math.round(c.power * 1000), 'Promedio al imprimir')}</div>
         <div class="two">${field('electricity', 'Luz ($ por kWh)', c.electricity, 'Viene en tu recibo')}${field('laborRate', 'Tu hora ($)', c.laborRate, 'Trabajo manual')}</div>
         <div class="two">${field('risk', 'Fallas (%)', c.risk, 'Colchón por piezas malas')}${field('pack', 'Empaque ($)', c.pack, 'Por pieza')}</div>
         ${field('margin', 'Ganancia habitual (%)', c.margin)}
-        <label>Impresora<input name="printer" maxlength="100" value="${esc(c.printer)}"></label>
+        <fieldset><legend>Impresoras</legend><p class="hint">Consumo promedio al imprimir y desgaste por hora (precio de la impresora ÷ 3,000 horas).</p>
+          <div class="mats">${c.printers.map(printerRow).join('')}</div><button type="button" class="ghost" data-addrow="printer">+ Agregar impresora</button></fieldset>
+        <fieldset><legend>Dónde vendes y cuánto te cobran</legend><p class="hint">Comisión sobre el precio y cuota fija por pieza vendida. En Mercado Libre el fijo es el envío que te cobran desde $299; en precios menores la app usa su tabla ($26 a $42). Revísalas con las de tu cuenta.</p>
+          <div class="mats">${c.channels.map(channelRow).join('')}</div><button type="button" class="ghost" data-addrow="channel">+ Agregar canal</button></fieldset>
         <fieldset><legend>Filamentos y su precio por kilo</legend><div class="mats">${c.materials.map(costRow).join('')}</div><button type="button" class="ghost" data-addcost>+ Agregar filamento</button></fieldset>
         <button class="primary">Guardar costos</button></form>
       <section class="card"><h1>Respaldo</h1><p class="hint">Guarda una copia de todo en un archivo, o recupera una copia anterior.</p>
@@ -250,6 +273,12 @@
   }
   const costRow = (m = {}) => `<div class="mat"><input name="mname" maxlength="100" placeholder="Rosa SUNLU PLA+" aria-label="Nombre del filamento" value="${esc(m.name || '')}">
     <input name="mcost" inputmode="decimal" placeholder="$ por kg" aria-label="Precio por kilo" value="${esc(m.cost || '')}"><button type="button" data-delmat aria-label="Quitar filamento">✕</button></div>`;
+  // Renglón de Ajustes con nombre y dos números (impresoras y canales de venta).
+  const trioRow = (prefix, what, a, b) => (x = {}) => `<div class="mat trio"><input name="${prefix}name" maxlength="100" placeholder="${what}" aria-label="${what}" value="${esc(x.name || '')}">
+    <label>${a[1]}<input name="${prefix}${a[0]}" inputmode="decimal" placeholder="0" value="${esc(x[a[0]] ?? '')}"></label><label>${b[1]}<input name="${prefix}${b[0]}" inputmode="decimal" placeholder="0" value="${esc(x[b[0]] ?? '')}"></label>
+    <button type="button" data-delmat aria-label="Quitar ${what.toLowerCase()}">✕</button></div>`;
+  const printerRow = trioRow('p', 'Impresora', ['watts', 'Watts'], ['machine', 'Desgaste $/h']);
+  const channelRow = trioRow('c', 'Canal de venta', ['percent', 'Comisión %'], ['fixed', 'Fijo $']);
 
   /* ---------- Acciones ---------- */
   function quick(form) {
@@ -283,9 +312,11 @@
   }
   function saveCosts(form) {
     const fd = new FormData(form), n = k => dec(fd.get(k)), costs = fd.getAll('mcost'), brand = state.me.brand;
+    const trio = (prefix, a, b) => fd.getAll(prefix + 'name').map((name, i) => ({ name, [a]: dec(fd.getAll(prefix + a)[i]), [b]: dec(fd.getAll(prefix + b)[i]) }));
     state.config[brand] = C.cleanConfig(brand, {
-      machine: n('machine'), power: n('watts') / 1000, electricity: n('electricity'), laborRate: n('laborRate'), risk: n('risk'), pack: n('pack'), margin: n('margin'),
-      printer: fd.get('printer'), materials: fd.getAll('mname').map((name, i) => ({ name, cost: dec(costs[i]) })), updatedAt: new Date().toISOString(),
+      electricity: n('electricity'), laborRate: n('laborRate'), risk: n('risk'), pack: n('pack'), margin: n('margin'),
+      printers: trio('p', 'watts', 'machine'), channels: trio('c', 'percent', 'fixed'),
+      materials: fd.getAll('mname').map((name, i) => ({ name, cost: dec(costs[i]) })), updatedAt: new Date().toISOString(),
     });
     ui.calc = null;
     if (save()) toast('Costos guardados ✓');
@@ -294,15 +325,17 @@
   async function connect(form) {
     const link = C.parseLink(form.link.value), err = $('.error', form);
     if (!link) { err.textContent = 'Ese no es tu enlace privado. Cópialo completo: termina en #acceso= y muchas letras.'; return; }
-    err.textContent = 'Conectando…'; state.link = link;
+    err.textContent = 'Conectando…'; state.link = link; save();
     await sync();
     if (ui.syncError && !state.lastSync) { state.link = null; save(); renderTop(); err.textContent = ui.syncError; return; } // no se queda un enlace que nunca funcionó
     render(); toast('Conectado ✓');
   }
+  // Seguro que no llegó a Google: sin conexión configurada, o Google lo rechazó. Un «por subir» pudo llegar aunque la respuesta se perdiera.
+  const onlyHere = id => state.pending.includes(id) && (!state.link || state.errors[id]);
   function remove(id) {
     const r = state.records.find(x => x.id === id);
     if (!r || !confirm(`¿Borrar «${r.description}»?`)) return;
-    if (state.pending.includes(id)) { // nunca llegó a Google: se quita y ya
+    if (onlyHere(id)) { // se quita y ya
       state.records = state.records.filter(x => x !== r); state.pending = state.pending.filter(x => x !== id);
       if (state.photos.includes(id)) { state.photos = state.photos.filter(x => x !== id); photos.del(id).catch(() => {}); }
       save();
@@ -311,9 +344,12 @@
   }
   function markPaid(id) {
     const r = state.records.find(x => x.id === id); if (!r) return;
-    if (state.pending.includes(id)) { r.payment = 'paid'; save(); } // aún no sube: se corrige directo
-    // En Google un registro no cambia: se anula y se vuelve a anotar como pagado.
-    else if (!add(C.voidOf(r, me(), 'Se pagó: lo reemplaza el registro pagado')) || !add({ ...r, id: C.uid(), payment: 'paid', operator: me().name, createdAt: new Date().toISOString() })) return;
+    if (onlyHere(id)) { r.payment = 'paid'; save(); } // se corrige directo
+    else { // en Google un registro no cambia: se anula y se vuelve a anotar como pagado
+      const v = C.voidOf(r, me(), 'Se pagó: lo reemplaza el registro pagado'), paid = { ...r, id: C.uid(), payment: 'paid', operator: me().name, createdAt: new Date().toISOString() };
+      state.after[paid.id] = v.id; // si otra persona ya lo anuló, el pagado tampoco sube: no se duplica la venta
+      if (!add(v, paid)) { delete state.after[paid.id]; return; }
+    }
     ui.open = ''; render(); toast('Marcado como pagado ✓'); sync();
   }
   async function restoreFile(file) {
@@ -332,10 +368,11 @@
     else if ('back' in d) { ui.form = null; render(); }
     else if ('addmat' in d) { t.previousElementSibling.insertAdjacentHTML('beforeend', matRow()); }
     else if ('addcost' in d) { t.previousElementSibling.insertAdjacentHTML('beforeend', costRow()); }
+    else if (d.addrow) { t.previousElementSibling.insertAdjacentHTML('beforeend', { printer: printerRow, channel: channelRow }[d.addrow]()); }
     else if ('delmat' in d) { const row = t.closest('.mat'); if (row.parentElement.children.length > 1) row.remove(); else for (const i of row.querySelectorAll('input')) i.value = ''; updateCalc(); }
-    else if ('calcsave' in d) { const c = ui.calc || {}, total = Math.trunc(c.hours || 0) * 60 + Math.trunc(c.minutes || 0);
-      ui.form = { kind: 'production', f: { units: c.quantity || 1, hours: Math.floor(total / 60) || '', minutes: total % 60 || '', materials: (c.rows || []).filter(r => r.grams > 0) } }; ui.tab = 'registrar'; render(); scrollTo(0, 0); }
-    else if (d.toggle) { ui.open = ui.open === d.toggle ? '' : d.toggle; refresh(); }
+    else if ('calcsave' in d) { const c = ui.calc || {}, total = C.minutesOf(c.hours, c.minutes);
+      ui.form = { kind: 'production', f: { units: c.quantity || 1, printer: c.printer, hours: Math.floor(total / 60) || '', minutes: total % 60 || '', materials: (c.rows || []).filter(r => r.grams > 0) } }; ui.tab = 'registrar'; render(); scrollTo(0, 0); }
+    else if (d.toggle) { ui.open = ui.open === d.toggle ? '' : d.toggle; if (ui.tab === 'ajustes') render(); else refresh(); }
     else if (d.photo) photos.get(d.photo).then(data => { if (data) t.outerHTML = `<img alt="Foto guardada" src="data:image/jpeg;base64,${data}">`; });
     else if (d.paid) markPaid(d.paid);
     else if (d.del) remove(d.del);
@@ -360,11 +397,14 @@
   });
   document.addEventListener('change', e => {
     if (e.target.id === 'restore') restoreFile(e.target.files[0]);
+    else if (e.target.id === 'big') { state.me.big = e.target.checked; save(); render(); }
     else if (e.target.id === 'role') { state.me.role = e.target.value; state.me.brand = C.ROLES[e.target.value].brand || state.me.brand; save(); render(); }
   });
   addEventListener('online', sync);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
+  addEventListener('storage', e => { if (e.key === KEY) { reload(); refresh(); } }); // otra pestaña guardó
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { reload(); refresh(); sync(); } });
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.storage?.persist?.().catch(() => {}); // pide al navegador no borrar lo guardado cuando falte espacio
 
   render(); sync();
 })();

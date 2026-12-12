@@ -39,19 +39,41 @@ test('los registros que arma la app pasan las reglas del servidor', () => {
   assert.notDeepEqual(Ops.validate(C.build('sale', { description: 'x', amount: 'abc' }, me)), []);
 });
 
-test('calculadora: funciona con los costos de arranque', () => {
-  const cfg = C.defaultConfig('pink');
-  const q = C.price({ rows: [{ name: 'PLA+ genérico', grams: 100 }], hours: 1, minutes: 90, quantity: 2, margin: 50, round: 1 }, cfg);
+test('calculadora: precio según la impresora y el canal de venta', () => {
+  const cfg = C.cleanConfig('pink', { electricity: 3, risk: 10, materials: [{ name: 'PLA+ genérico', cost: 300 }],
+    printers: [{ name: 'Chica', watts: 150, machine: 5 }, { name: 'Grande', watts: 1000, machine: 10 }] });
+  const job = { rows: [{ name: 'PLA+ genérico', grams: 100 }], hours: 1, minutes: 90, quantity: 2, margin: 50, round: 1 };
+  const q = C.price(job, cfg);
   assert.equal(q.ok, true);
   // material 30 + máquina 12.5 + luz 1.125 = 43.625; +10 % de reserva = 47.9875; entre 2 piezas y margen 50 % -> 47.99 -> $48
   assert.equal(q.price, 48); assert.equal(Math.round(q.totalCost * 10000), 479875);
+  // otra impresora: máquina 25 + luz 7.5 -> (30 + 32.5) × 1.1 = 68.75 entre 2 y margen 50 % -> $69
+  assert.equal(C.price({ ...job, printer: 'Grande' }, cfg).price, 69);
+  // canal con 15 % y $25 por pieza: (47.9875 + 2 × 25) ÷ 2 = 48.99; ÷ (1 − 0.65) = 139.98 -> $140
+  const ml = C.price(job, cfg, { percent: 15, fixed: 25 });
+  assert.equal(ml.price, 140); assert.equal(Math.round(ml.contribution * 100), 7001);
+  assert.equal(C.price(job, cfg, { percent: 60, fixed: 0 }).ok, false); // ganancia + comisión ≥ 100 %
   assert.equal(C.price({ rows: [], hours: 1, minutes: 0, quantity: 1, margin: 50, round: 1 }, cfg).ok, false);
+  for (const b of Object.keys(C.BRANDS)) for (const ch of C.defaultConfig(b).channels) assert.equal(C.price(job, C.defaultConfig(b), ch).ok, true);
+  // Mercado Libre: el envío que cobra depende del precio. Con $26 y $33 el precio rebasa su tramo; con $38 queda en $178 (menos de $199).
+  const libre = { name: 'Mercado Libre', percent: 15, fixed: 63 }, low = C.price(job, cfg, libre);
+  assert.equal(low.price, 178); assert.equal(low.parts.fixed, 76);
+  assert.equal(C.price({ ...job, quantity: 1, margin: 60 }, cfg, libre).price, 444); // desde $299 aplica el fijo del canal: (47.9875 + 63) ÷ 0.25
+  assert.equal(C.price(job, cfg, { ...libre, name: 'Tianguis' }).price, C.price(job, cfg, { percent: 15, fixed: 63 }).price); // la tabla es solo de Mercado Libre
+  // Horas con decimales: 1.5 h son 90 min, en la calculadora y al anotar la impresión.
+  assert.equal(C.minutesOf('1,5', 15), 105);
+  assert.equal(C.price({ ...job, hours: '2.5', minutes: 0 }, cfg).price, 48);
+  assert.equal(C.build('production', { units: 1, hours: '1.5', printer: 'X', materials: [{ name: 'Rosa', grams: 5 }] }, me).printMinutes, 90);
 });
 
 test('costos: lo que no es válido vuelve al valor de arranque', () => {
-  const c = C.cleanConfig('soltech', { machine: -1, power: 'x', risk: 500, updatedAt: 5, materials: [{ name: ' Rosa ', cost: 298 }, { name: '', cost: 1 }, { name: 'Gratis', cost: 0 }] });
-  assert.equal(c.machine, 5); assert.equal(c.power, 0.15); assert.equal(c.risk, 99); assert.equal(c.updatedAt, '');
-  assert.deepEqual(c.materials, [{ name: 'Rosa', cost: 298 }]); assert.equal(c.printer, 'Flashforge Creator 5 Pro');
+  const c = C.cleanConfig('soltech', { electricity: -1, risk: 500, updatedAt: 5, channels: 'no', printers: [{ name: ' Mía ', watts: 'x', machine: 4 }, { name: '' }],
+    materials: [{ name: ' Rosa ', cost: 298 }, { name: '', cost: 1 }, { name: 'Gratis', cost: 0 }] });
+  assert.equal(c.electricity, C.defaultConfig('soltech').electricity); assert.equal(c.risk, 99); assert.equal(c.updatedAt, '');
+  assert.deepEqual(c.materials, [{ name: 'Rosa', cost: 298 }]); assert.deepEqual(c.printers, [{ name: 'Mía', watts: 0, machine: 4 }]);
+  assert.deepEqual(c.channels.map(x => x.name), ['En persona', 'Facebook', 'Shopify', 'Mercado Libre']);
+  assert.equal(C.cleanConfig('soltech', null).printers[0].name, 'Flashforge Creator 5 Pro');
+  assert.deepEqual(C.cleanConfig('yossd', {}).printers.map(p => p.name), ['Creality SPARKX i8', 'Bambu Lab X2D']);
 });
 
 test('resumen del mes: respeta anulaciones, marcas, dólares y meses confirmados', () => {
@@ -84,7 +106,15 @@ test('estado y respaldo: carga tolerante y restauración sin duplicar', () => {
   const extra = C.build('expense', { amount: '5' }, me); file.records.push(extra);
   assert.equal(C.restore(copy, file), 1); assert.equal(copy.records.length, 2); assert.deepEqual(copy.pending, [r.id, extra.id]);
   assert.throws(() => C.restore(copy, { format: 'otro' }));
-  assert.throws(() => C.restore(copy, { format: 'SM3D-backup', records: [{ ...r, amountMinor: 1 }] }), /mismo ID/);
+  // Lo que ya está aquí no se toca aunque el respaldo lo traiga distinto (aquí pudo ganar el enlace de su foto).
+  assert.equal(C.restore(copy, { format: 'SM3D-backup', records: [{ ...r, receiptUrl: '' }, { ...r, note: 'otra' }] }), 0); assert.equal(copy.records.length, 2);
+  // Los costos del respaldo entran solo si son más recientes que los de este equipo.
+  const cfg = { pink: { ...C.defaultConfig('pink'), updatedAt: '2026-12-01T00:00:00.000Z', pack: 7 } };
+  C.restore(copy, { format: 'SM3D-backup', records: [], config: cfg }); assert.equal(copy.config.pink.pack, 7);
+  C.restore(copy, { format: 'SM3D-backup', records: [], config: { pink: { ...cfg.pink, updatedAt: '2026-11-01T00:00:00.000Z', pack: 1 } } }); assert.equal(copy.config.pink.pack, 7);
+  // Los avisos de «no se pudo subir» y las correcciones en espera sobreviven a cerrar la app.
+  copy.errors[r.id] = 'Rechazado'; copy.after.x = 'y';
+  const again = C.loadState(JSON.stringify(copy)); assert.equal(again.errors[r.id], 'Rechazado'); assert.deepEqual(again.after, { x: 'y' });
 });
 
 // Servidor de mentira con el mismo contrato que 93_Google/Movil.gs.
@@ -93,7 +123,7 @@ function fakeServer(reject = () => false) {
   const api = async body => {
     calls.push(body);
     if (body.action === 'photo') return { ok: true, url: 'https://drive.example/' + body.name };
-    for (const r of body.records) if (reject(r)) throw Object.assign(Error('Rechazado: ' + r.description), { server: true });
+    for (const r of body.records) { const why = reject(r); if (why) throw Object.assign(Error(why === true ? 'Rechazado: ' + r.description : why), { server: true }); }
     for (const r of body.records) if (!db.some(x => x.id === r.id)) db.push(JSON.parse(JSON.stringify(r)));
     return { ok: true, context: { role: 'evelyn', brand: 'pink', materials: { pink: [{ id: 'a', name: 'Rosa SUNLU', cost: 297.96 }] } }, records: db, confirmedMonths: {}, config: {} };
   };
@@ -124,6 +154,27 @@ test('sincronizar: un registro rechazado no detiene a los demás y sin red nada 
   assert.deepEqual(s.pending, [bad.id]); assert.equal(s.records.length, 2);
 });
 
+test('sincronizar: «ya me pagaron» no duplica la venta si otra persona la anuló antes', async () => {
+  const sale = C.build('sale', { description: 'Fiado', amount: '100', unpaid: true }, me);
+  const make = why => { // el equipo tiene la venta ya subida y, pendientes, su anulación, la copia pagada y un gasto aparte
+    const s = C.newState(), srv = fakeServer(r => r.kind === 'void' && why), v = C.voidOf(sale, me, 'Se pagó'), paid = { ...sale, id: C.uid(), payment: 'paid' }, other = C.build('expense', { amount: '5' }, me);
+    s.records.push(sale, v, paid, other); s.pending.push(v.id, paid.id, other.id); s.after[paid.id] = v.id; srv.db.push(sale);
+    return { s, srv, v, paid, other };
+  };
+  let t = make('El registro ya estaba anulado. Actualiza el historial.');
+  assert.deepEqual(await C.sync(t.s, t.srv.api, noPhotos), { dropped: 2 });
+  assert.deepEqual(t.srv.db.map(r => r.id), [sale.id, t.other.id]); assert.deepEqual(t.s.records.map(r => r.id), [sale.id, t.other.id]);
+  assert.deepEqual(t.s.pending, []); assert.deepEqual(t.s.after, {}); assert.deepEqual(t.s.errors, {});
+  // Rechazo pasajero: la anulación y la copia siguen pendientes, y la copia no sube sola.
+  t = make('Hay otro guardado en curso. Reintenta en unos segundos.');
+  assert.deepEqual(await C.sync(t.s, t.srv.api, noPhotos), { dropped: 0 });
+  assert.deepEqual(t.s.pending, [t.v.id, t.paid.id]); assert.deepEqual(t.srv.db.map(r => r.id), [sale.id, t.other.id]);
+  assert.equal(t.s.after[t.paid.id], t.v.id); assert.match(t.s.errors[t.paid.id], /otro guardado/);
+  // Un pendiente cuyo registro ya no existe no atora la cola.
+  t.s.pending.push('fantasma'); t.srv.api = fakeServer().api;
+  await C.sync(t.s, t.srv.api, noPhotos); assert.deepEqual(t.s.pending, []);
+});
+
 test('sincronizar: la foto sube antes y su enlace viaja en el registro', async () => {
   const s = C.newState(), srv = fakeServer(), r = C.build('purchase', { amount: '298' }, me), store = new Map([[r.id, 'BASE64']]);
   s.records.push(r); s.pending.push(r.id); s.photos.push(r.id);
@@ -134,9 +185,16 @@ test('sincronizar: la foto sube antes y su enlace viaja en el registro', async (
 });
 
 test('costos compartidos: gana el guardado más reciente', () => {
-  const s = C.newState(); s.config.pink.updatedAt = '2026-12-01T00:00:00.000Z'; s.config.pink.machine = 7;
-  C.applyServer(s, { records: [], config: { pink: { updatedAt: '2026-11-01T00:00:00.000Z', machine: 1 } } });
-  assert.equal(s.config.pink.machine, 7);
-  C.applyServer(s, { records: [], config: { pink: { updatedAt: '2026-12-05T00:00:00.000Z', machine: 9 } } });
-  assert.equal(s.config.pink.machine, 9);
+  const s = C.newState(); s.config.pink.updatedAt = '2026-12-01T00:00:00.000Z'; s.config.pink.pack = 7;
+  C.applyServer(s, { records: [], config: { pink: { updatedAt: '2026-11-01T00:00:00.000Z', pack: 1 } } });
+  assert.equal(s.config.pink.pack, 7);
+  C.applyServer(s, { records: [], config: { pink: { updatedAt: '2026-12-05T00:00:00.000Z', pack: 9 } } });
+  assert.equal(s.config.pink.pack, 9);
+});
+
+test('letras grandes: activadas para Papá José y cada equipo recuerda su elección', () => {
+  const s = C.newState(); assert.equal(C.big(s), false);
+  s.me.role = 'jose'; assert.equal(C.big(s), true);
+  s.me.big = false; assert.equal(C.big(C.loadState(JSON.stringify(s))), false);
+  assert.equal(C.loadState(JSON.stringify({ me: { role: 'owner', big: 'sí' } })).me.big, undefined);
 });

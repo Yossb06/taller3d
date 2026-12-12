@@ -1,11 +1,15 @@
+/* Dos vistas, iguales en cualquier teléfono: oscura con letra normal (de arranque) y blanca con letra grande. */
 :root {
-  --brand: #246B80; --bg: #F2F4F7; --card: #FFFFFF; --ink: #17212B; --muted: #5C6975; --line: #DBE1E7;
-  --ok: #1B7A4B; --warn: #A85B00; --bad: #B42318; --field: #FFFFFF;
-  color-scheme: light dark;
+  --brand: #246B80; --bg: #0F151B; --card: #19212A; --ink: #EDF1F4; --muted: #9BA8B4; --line: #2D3945;
+  --ok: #5AD39A; --warn: #F0B05A; --bad: #FF8B7B; --field: #121920;
+  color-scheme: dark;
 }
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #0F151B; --card: #19212A; --ink: #EDF1F4; --muted: #9BA8B4; --line: #2D3945; --ok: #5AD39A; --warn: #F0B05A; --bad: #FF8B7B; --field: #121920; }
+/* Letras grandes y fondo blanco (Ajustes → Pantalla; viene activado para Papá José). */
+:root.grande {
+  font-size: 20px; color-scheme: light;
+  --bg: #FFFFFF; --card: #FFFFFF; --ink: #000000; --muted: #3F4A55; --line: #8793A0; --ok: #14613B; --warn: #8A4A00; --bad: #A01C12; --field: #FFFFFF;
 }
+.grande body { font-size: 1rem; }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body {
@@ -81,7 +85,18 @@ legend { font-weight: 600; font-size: .92rem; padding: 0 6px; }
 .mat { display: grid; grid-template-columns: minmax(0, 1fr) 84px 44px; gap: 8px; margin-bottom: 8px; }
 .mat > * { margin: 0; }
 .mat button { border: 1px solid var(--line); border-radius: 12px; background: transparent; color: var(--muted); }
-.cost .mat { grid-template-columns: minmax(0, 1fr) 92px 44px; }
+.cost .mat { grid-template-columns: minmax(0, 1fr) 44px; } /* en Ajustes el nombre va arriba para leerse completo */
+.cost .mat > :first-child { grid-column: 1 / -1; }
+/* Impresoras y canales en Ajustes: nombre arriba, dos números con su etiqueta abajo. */
+.mat.trio { grid-template-columns: 1fr 1fr 44px; align-items: end; margin-bottom: 14px; }
+.trio > :first-child { grid-column: 1 / -1; }
+.trio label { font-size: .82rem; }
+.trio button { height: 50px; }
+/* Con letras grandes el nombre del filamento va en su propio renglón para que se lea completo. */
+.grande .mat { grid-template-columns: minmax(0, 1fr) 2.75rem; }
+.grande .mat > :first-child { grid-column: 1 / -1; }
+.grande .mat.trio { grid-template-columns: 1fr 1fr 2.75rem; }
+.grande .cost .two { grid-template-columns: 1fr; }
 details { border-top: 1px solid var(--line); padding-top: 12px; margin-bottom: 14px; }
 summary { font-weight: 600; cursor: pointer; padding: 6px 0 12px; }
 .back { border: 0; background: none; color: var(--muted); font-weight: 600; padding: 8px 0; margin-bottom: 6px; min-height: 44px; }
@@ -117,6 +132,9 @@ label.ghost { display: flex; align-items: center; justify-content: center; curso
 .result { background: color-mix(in srgb, var(--brand) 10%, var(--card)); border-radius: 16px; padding: 16px; margin-bottom: 12px; }
 .result > small { color: var(--muted); font-weight: 600; }
 .result > strong { display: block; font-size: 2.3rem; line-height: 1.15; margin-bottom: 10px; font-variant-numeric: tabular-nums; }
+.ch { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); font-weight: 600; }
+.ch small { display: block; font-weight: 400; color: var(--muted); font-size: .82rem; }
+.ch strong { font-size: 1.5rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .kv { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; font-size: .95rem; }
 .kv b { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .result details { margin: 10px 0 0; }
@@ -131,9 +149,11 @@ label.ghost { display: flex; align-items: center; justify-content: center; curso
 .monthbar b::first-letter { text-transform: uppercase; }
 .monthbar button { width: 48px; height: 48px; border-radius: 50%; border: 1px solid var(--line); background: var(--card); font-size: 1.2rem; }
 table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; font-size: .92rem; }
-th, td { padding: 10px 12px; text-align: right; font-variant-numeric: tabular-nums; }
+.scroll { overflow-x: auto; } /* una tabla con cifras largas se desliza sola, sin ensanchar la pantalla */
+.grande table { font-size: .78rem; }
+th, td { padding: 10px 8px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 th:first-child, td:first-child { text-align: left; }
-thead th { color: var(--muted); font-size: .8rem; }
+thead th { color: var(--muted); font-size: .87em; }
 tbody tr { border-top: 1px solid var(--line); }
 
 /* Navegación */
@@ -148,7 +168,7 @@ tbody tr { border-top: 1px solid var(--line); }
 .tabs button span { font-size: 1.3rem; line-height: 1; filter: grayscale(1); opacity: .7; }
 .tabs button[aria-current="page"] { color: var(--brand); }
 .tabs button[aria-current="page"] span { filter: none; opacity: 1; }
-@media (prefers-color-scheme: dark) { .tabs button[aria-current="page"] { color: var(--ink); } }
+:root:not(.grande) .tabs button[aria-current="page"] { color: var(--ink); } /* el color de marca no contrasta sobre fondo oscuro */
 .toast {
   position: fixed; left: 50%; bottom: calc(96px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 9;
   background: var(--ink); color: var(--bg); padding: 12px 18px; border-radius: 999px; font-weight: 600; max-width: 92vw; text-align: center;
