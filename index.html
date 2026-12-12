@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="es-MX">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#16202A">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Taller 3D">
+<title>Taller 3D</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div id="brandbar" class="brandbar"></div>
+  <button id="sync" class="sync" type="button" aria-live="polite"></button>
+</header>
+<main id="main"></main>
+<nav id="tabs" class="tabs" aria-label="Secciones" hidden>
+  <button type="button" data-tab="registrar"><span aria-hidden="true">✏️</span>Registrar</button>
+  <button type="button" data-tab="calcular"><span aria-hidden="true">🧮</span>Calcular</button>
+  <button type="button" data-tab="historial"><span aria-hidden="true">📋</span>Historial</button>
+  <button type="button" data-tab="resumen"><span aria-hidden="true">📊</span>Resumen</button>
+  <button type="button" data-tab="ajustes"><span aria-hidden="true">⚙️</span>Ajustes</button>
+</nav>
+<div id="toast" class="toast" role="status" hidden></div>
+<noscript>Esta app necesita JavaScript.</noscript>
+<script src="operations-core.js"></script>
+<script src="calculator.js"></script>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
