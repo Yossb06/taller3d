@@ -10,7 +10,9 @@
   --bg: #FFFFFF; --card: #FFFFFF; --ink: #000000; --muted: #3F4A55; --line: #8793A0; --ok: #14613B; --warn: #8A4A00; --bad: #A01C12; --field: #FFFFFF;
 }
 .grande body { font-size: 1rem; }
-* { box-sizing: border-box; }
+/* touch-action: sin zoom por doble toque rápido (iPhone); pellizcar para ampliar sigue funcionando.
+   Va en * y no solo en html: Safari no lo pasa a lo que se desliza de lado (marcas, filtros, tabla). */
+* { box-sizing: border-box; touch-action: manipulation; }
 html { -webkit-text-size-adjust: 100%; }
 body {
   margin: 0; background: var(--bg); color: var(--ink);

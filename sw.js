@@ -1,5 +1,5 @@
 /* Deja la app disponible sin internet. Cada publicación guarda su copia completa: nunca se mezclan archivos de dos versiones. */
-const CACHE = 'taller3d-0b5950d315'; // lo dicta app/tests/sw.test.cjs: si cambia un archivo de la app, la prueba falla y dice el valor nuevo
+const CACHE = 'taller3d-3958734bf8'; // lo dicta app/tests/sw.test.cjs: si cambia un archivo de la app, la prueba falla y dice el valor nuevo
 const FILES = ['./', 'index.html', 'app.css', 'operations-core.js', 'calculator.js', 'core.js', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 // cache: 'reload' salta la copia del navegador: la versión nueva se baja entera del servidor.
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));
